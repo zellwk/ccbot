@@ -197,9 +197,11 @@ class TestTranscribeLocally:
     async def test_hung_parakeet_is_killed_and_raises(
         self, local_config, fake_parakeet, tmp_path, monkeypatch
     ):
-        monkeypatch.setattr(transcribe, "PARAKEET_TIMEOUT_SECONDS", 0.5)
+        # Leaves sh time to start and write its pid before the timeout kills
+        # it. At 0.5s a loaded machine killed it first, with no pid file.
+        monkeypatch.setattr(transcribe, "PARAKEET_TIMEOUT_SECONDS", 2.0)
         pid_file = tmp_path / "pid"
-        fake_parakeet(f'echo $$ > "{pid_file}"; exec sleep 5')
+        fake_parakeet(f'echo $$ > "{pid_file}"; exec sleep 30')
 
         with pytest.raises(RuntimeError, match="no transcript within"):
             await transcribe.transcribe_voice(b"fake-ogg-data")

@@ -1,4 +1,4 @@
-"""Reap windows whose Telegram topic no longer exists.
+"""Reap windows whose Telegram topic no longer exists, and close idle ones.
 
 Closing a topic sends an update, and topic_closed_handler ends the session
 there. Deleting one sends nothing — no such update exists — so the window
@@ -12,10 +12,14 @@ missing topic with TOPIC_ID_INVALID and an open one with TOPIC_NOT_MODIFIED,
 posting no service message for either. The call is read for its error, never
 for its effect.
 
-Idle time decides who is worth asking about, never who dies. A window that is
-mid-turn or was used moments ago is skipped, and every kill of a bound window
-comes from Telegram's own answer. An unbound window has no topic to ask about,
-so only long idleness reaps it.
+A window that is mid-turn or was used moments ago is skipped. Every kill of a
+bound window for a dead topic comes from Telegram's own answer. An unbound
+window has no topic to ask about, so only long idleness reaps it.
+
+LOCAL PATCH: a bound window idle for CCBOT_TMUX_IDLE_TIMEOUT is closed too,
+unless background work is still running in it (background_work) or it shows
+a prompt waiting on the user. Its topic stays open and keeps the session
+saved in place of the binding, so the next message there resumes it.
 
 Key function: reap_dead_topics().
 """
@@ -29,8 +33,14 @@ from typing import Literal
 from telegram import Bot
 from telegram.error import BadRequest
 
+from ..background_work import (
+    get_background_shell_pids,
+    get_processes,
+    read_pending_work,
+)
+from ..config import config
 from ..session import session_manager
-from ..terminal_parser import parse_status_line
+from ..terminal_parser import is_interactive_ui, parse_status_line
 from ..tmux_manager import tmux_manager
 from .cleanup import clear_topic_state, close_topic
 
@@ -57,7 +67,7 @@ TopicVerdict = Literal["gone", "closed", "keep"]
 
 
 async def reap_dead_topics(bot: Bot) -> int:
-    """Kill windows whose topic is gone. Returns how many were reaped."""
+    """Kill windows whose topic is gone, and close idle ones. Returns the count."""
     windows = await tmux_manager.list_windows()
     bound = {
         window_id: (user_id, thread_id)
@@ -82,22 +92,32 @@ async def reap_dead_topics(bot: Bot) -> int:
                 reaped += 1
             continue
 
-        if probes >= MAX_PROBES_PER_PASS:
-            continue
-        probes += 1
-
         user_id, thread_id = binding
-        verdict = await _topic_verdict(bot, user_id, thread_id)
-        if verdict == "gone":
-            await _reap_window(
-                bot, window_id, user_id, thread_id, "topic no longer exists"
-            )
-            reaped += 1
-        elif verdict == "closed":
-            # The probe reopened it. Closing it again puts it back and ends the
-            # session through topic_closed_handler, the one path that does.
-            await close_topic(bot, user_id, thread_id)
-            reaped += 1
+        if probes < MAX_PROBES_PER_PASS:
+            probes += 1
+            verdict = await _topic_verdict(bot, user_id, thread_id)
+            if verdict == "gone":
+                await _reap_window(
+                    bot, window_id, user_id, thread_id, "topic no longer exists"
+                )
+                reaped += 1
+                continue
+            if verdict == "closed":
+                # The probe reopened it. Closing it again puts it back and ends
+                # the session through topic_closed_handler, the one path that does.
+                await close_topic(bot, user_id, thread_id)
+                reaped += 1
+                continue
+
+        # LOCAL PATCH: closes a window idle past the timeout, saving its session
+        if idle < config.tmux_idle_timeout_seconds:
+            continue
+        if await _is_waiting_on_user(window_id):
+            continue
+        if await _has_background_work(window_id):
+            continue
+        await _close_idle_window(bot, window_id, user_id, thread_id)
+        reaped += 1
 
     return reaped
 
@@ -149,6 +169,65 @@ async def _reap_window(
         session_manager.unbind_thread(user_id, thread_id)
         await clear_topic_state(user_id, thread_id, bot)
     logger.info("Reaped window %s: %s", window_id, reason)
+
+
+async def _is_waiting_on_user(window_id: str) -> bool:
+    """LOCAL PATCH: report whether the pane shows a prompt awaiting an answer.
+
+    A permission prompt or a question leaves the transcript quiet, so it
+    reads as idle. Closing the window would lose the question unanswered.
+    """
+    pane = await tmux_manager.capture_pane(window_id)
+    return bool(pane and is_interactive_ui(pane))
+
+
+async def _has_background_work(window_id: str) -> bool:
+    """LOCAL PATCH: report whether closing this window would cut work short.
+
+    Any question that can't be answered counts as busy: a transcript that
+    can't be read or parsed, a pane tmux can't name, or a failed ps. Each
+    keeps this one window and leaves the rest of the pass to run.
+    """
+    ws = session_manager.get_window_state(window_id)
+    transcript_path = session_manager.get_transcript_path(ws.session_id, ws.cwd)
+    if transcript_path is None:
+        return True
+
+    try:
+        pending = await asyncio.to_thread(
+            read_pending_work, transcript_path, time.time()
+        )
+    except Exception as e:  # noqa: BLE001 - any record shape it can't read
+        logger.warning(
+            "Keeping idle window %s: transcript unreadable: %r", window_id, e
+        )
+        return True
+
+    pane_pid = await tmux_manager.get_pane_pid(window_id)
+    if pane_pid is None:
+        return True
+    try:
+        processes = await get_processes()
+    except OSError as e:
+        logger.warning("Keeping idle window %s: %s", window_id, e)
+        return True
+    shell_pids = get_background_shell_pids(pane_pid, processes)
+    pending += [f"shell {pid}" for pid in shell_pids]
+
+    if pending:
+        logger.info("Keeping idle window %s: %s", window_id, ", ".join(pending))
+    return bool(pending)
+
+
+async def _close_idle_window(
+    bot: Bot, window_id: str, user_id: int, thread_id: int
+) -> None:
+    """LOCAL PATCH: kill an idle window, leaving its session saved for the topic."""
+    if session_manager.save_thread_session(user_id, thread_id) is None:
+        return
+    await clear_topic_state(user_id, thread_id, bot)
+    await tmux_manager.kill_window(window_id)
+    logger.info("Closed idle window %s (thread=%d)", window_id, thread_id)
 
 
 async def _is_working(window_id: str) -> bool:

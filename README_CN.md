@@ -91,6 +91,7 @@ ALLOWED_USERS=your_telegram_user_id
 | `TMUX_SESSION_NAME` | `ccbot` | tmux 会话名称 |
 | `CLAUDE_COMMAND` | `claude` | 新窗口中运行的命令 |
 | `MONITOR_POLL_INTERVAL` | `2.0` | 轮询间隔（秒） |
+| `CCBOT_TMUX_IDLE_TIMEOUT` | `1h` | 话题窗口空闲超过此时长后关闭，需带单位（`90s`、`45m`、`1h`）。话题保留其会话，下一条消息会恢复它。后台任务仍在运行时窗口保持打开 |
 | `CCBOT_SHOW_HIDDEN_DIRS` | `false` | 在目录浏览器中显示隐藏（点开头）目录 |
 | `OPENAI_API_KEY` | _(无)_ | 设置后语音改由 OpenAI 转录，而非本地 `parakeet-mlx` |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI API 基础 URL（用于代理或兼容 API） |

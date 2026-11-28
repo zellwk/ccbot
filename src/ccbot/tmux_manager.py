@@ -204,6 +204,28 @@ class TmuxManager:
             return None
         return set(stdout.decode("utf-8").split())
 
+    async def get_pane_pid(self, window_id: str) -> int | None:
+        """LOCAL PATCH: the pid of the process running in the window's pane.
+
+        None when tmux cannot answer. A window runs Claude as its own command,
+        so this is Claude's pid, or a shell's pid with Claude beneath it.
+        """
+        proc = await asyncio.create_subprocess_exec(
+            "tmux",
+            "display-message",
+            "-p",
+            "-t",
+            window_id,
+            "#{pane_pid}",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate()
+        pid = stdout.decode("utf-8").strip()
+        if proc.returncode != 0 or not pid.isdigit():
+            return None
+        return int(pid)
+
     async def capture_pane(self, window_id: str, with_ansi: bool = False) -> str | None:
         """Capture the visible text content of a window's active pane.
 

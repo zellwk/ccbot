@@ -94,6 +94,7 @@ ALLOWED_USERS=your_telegram_user_id
 | `TMUX_SESSION_NAME`     | `ccbot`    | Tmux session name                                |
 | `CLAUDE_COMMAND`        | `claude`   | Command to run in new windows                    |
 | `MONITOR_POLL_INTERVAL` | `2.0`      | Polling interval in seconds                      |
+| `CCBOT_TMUX_IDLE_TIMEOUT` | `1h` | Close a topic's window after this much idle time, with a unit (`90s`, `45m`, `1h`). The topic keeps its session and resumes it on the next message. Background work keeps the window open |
 | `CCBOT_SHOW_HIDDEN_DIRS` | `false` | Show hidden (dot) directories in directory browser |
 | `OPENAI_API_KEY` | _(none)_ | Transcribes voice through OpenAI instead of local `parakeet-mlx` |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI API base URL (for proxies or compatible APIs) |

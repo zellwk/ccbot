@@ -72,7 +72,11 @@ async def end_session(
     The binding is read by thread rather than by the acting user. ccbot ends
     sessions itself, and the service message for a close it authored carries
     the bot as its sender.
+
+    A topic whose idle window was already closed holds a saved session
+    instead of a binding. Ending the session forgets that too.
     """
+    session_manager.drop_saved_session(thread_id)
     binding = session_manager.get_binding_for_thread(thread_id)
     if not binding:
         logger.debug("Session ended: no binding (thread=%d)", thread_id)

@@ -68,6 +68,8 @@ SessionMonitor reads new message (session_id = "uuid-xxx")
 
 **Topic lifecycle**: Closing/deleting a topic auto-kills the associated tmux window and unbinds the thread. Stale bindings (window deleted externally) are cleaned up by the status polling loop.
 
+**Idle close and saved sessions** (LOCAL PATCH): the reaper (`handlers/reap.py`) closes a bound window idle for `CCBOT_TMUX_IDLE_TIMEOUT` (default `1h`) when Claude is not mid-turn, the pane shows no prompt waiting on the user, and `background_work` finds nothing still running: no background task without an ending, no ScheduleWakeup still due, no live session cron, no backgrounded shell under the pane. The topic stays open. Before the kill, `save_thread_session` swaps the window binding for a `SavedSession` in `state.json` (`saved_sessions`, keyed by thread id), so a topic holds either a live window or a saved session, never both. The next message in the topic goes through `_resolve_window_for_thread`, which runs `claude --resume <id>` in the saved cwd and forwards the message. A binding whose window died some other way is saved and resumed the same way. When the transcript is gone, a fresh session starts in the saved cwd and the topic is told. Closing the topic, `/done`, `/unbind`, `/resume` and a job's next run all drop the saved session. A topic deleted while it holds a saved session keeps it in `state.json`: nothing probes topics without a window, and a saved session costs no tmux resources.
+
 ## Session Lifecycle
 
 **Startup cleanup**: On bot startup, all tracked sessions not present in session_map are cleaned up, preventing monitoring of closed sessions.

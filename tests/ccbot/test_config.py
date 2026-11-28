@@ -117,3 +117,22 @@ class TestConfigOpenAI:
         monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
         Config()
         assert os.environ.get("OPENAI_API_KEY") is None
+
+
+@pytest.mark.usefixtures("_base_env")
+class TestConfigIdleTimeout:
+    def test_default_is_one_hour(self, monkeypatch):
+        monkeypatch.delenv("CCBOT_TMUX_IDLE_TIMEOUT", raising=False)
+        assert Config().tmux_idle_timeout_seconds == 3600
+
+    @pytest.mark.parametrize(
+        ("value", "seconds"), [("90s", 90), ("45m", 2700), ("2h", 7200)]
+    )
+    def test_value_carries_its_unit(self, monkeypatch, value, seconds):
+        monkeypatch.setenv("CCBOT_TMUX_IDLE_TIMEOUT", value)
+        assert Config().tmux_idle_timeout_seconds == seconds
+
+    def test_value_without_unit_is_rejected(self, monkeypatch):
+        monkeypatch.setenv("CCBOT_TMUX_IDLE_TIMEOUT", "3600")
+        with pytest.raises(ValueError, match="needs a number and a unit"):
+            Config()

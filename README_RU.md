@@ -92,6 +92,7 @@ ALLOWED_USERS=your_telegram_user_id
 | `TMUX_SESSION_NAME` | `ccbot` | Имя tmux-сессии |
 | `CLAUDE_COMMAND` | `claude` | Команда запуска в новых окнах |
 | `MONITOR_POLL_INTERVAL` | `2.0` | Интервал опроса в секундах |
+| `CCBOT_TMUX_IDLE_TIMEOUT` | `1h` | Закрывать окно темы после такого времени простоя, с единицей (`90s`, `45m`, `1h`). Тема сохраняет сессию и возобновляет её при следующем сообщении. Пока идёт фоновая работа, окно остаётся открытым |
 | `CCBOT_SHOW_HIDDEN_DIRS` | `false` | Показывать скрытые (dot) директории в браузере каталогов |
 | `OPENAI_API_KEY` | _(нет)_ | Транскрибирует голос через OpenAI вместо локального `parakeet-mlx` |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Базовый URL OpenAI API (для прокси или совместимых API) |

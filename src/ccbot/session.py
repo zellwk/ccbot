@@ -9,6 +9,7 @@ Responsibilities:
   - Sync window↔session bindings from session_map.json (written by hook).
   - Resolve window IDs to ClaudeSession objects (JSONL file reading).
   - Manage thread↔window bindings for Telegram topic routing.
+  - Keep the saved session of a topic whose idle window was closed.
   - Send keystrokes to tmux windows and retrieve message history.
   - Re-resolve stale window IDs on startup (tmux server restart recovery).
 
@@ -93,6 +94,42 @@ class WindowState:
 
 
 @dataclass
+class SavedSession:
+    """LOCAL PATCH: a topic's session, kept after its idle window was closed.
+
+    A topic holds either a live window binding or one of these, never both.
+    The next message in the topic resumes session_id in cwd. window_name and
+    auto_named carry the topic's name over, so the resumed window keeps it
+    and auto-naming doesn't rename a topic that already has a real name.
+    """
+
+    user_id: int
+    session_id: str
+    cwd: str
+    window_name: str = ""
+    auto_named: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "session_id": self.session_id,
+            "cwd": self.cwd,
+            "window_name": self.window_name,
+            "auto_named": self.auto_named,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SavedSession":
+        return cls(
+            user_id=int(data["user_id"]),
+            session_id=data["session_id"],
+            cwd=data["cwd"],
+            window_name=data.get("window_name", ""),
+            auto_named=bool(data.get("auto_named", False)),
+        )
+
+
+@dataclass
 class ClaudeSession:
     """Information about a Claude Code session."""
 
@@ -128,6 +165,10 @@ class SessionManager:
     # History: originally added in 5afc111, erroneously removed in 26cb81f,
     # restored in PR #23.
     group_chat_ids: dict[str, int] = field(default_factory=dict)
+    # LOCAL PATCH: str(thread_id) -> the session of a topic whose window was
+    # closed for idleness. Keyed by thread alone, like get_binding_for_thread,
+    # because ccbot ends sessions itself and the acting user can be the bot.
+    saved_sessions: dict[str, SavedSession] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._load_state()
@@ -137,6 +178,7 @@ class SessionManager:
             "version": 2,
             "window_states": {k: v.to_dict() for k, v in self.window_states.items()},
             "group_chat_ids": self.group_chat_ids,
+            "saved_sessions": {k: v.to_dict() for k, v in self.saved_sessions.items()},
         }
         atomic_write_json(config.state_file, state)
         logger.debug("State saved to %s", config.state_file)
@@ -187,6 +229,10 @@ class SessionManager:
                 self.group_chat_ids = {
                     k: int(v) for k, v in state.get("group_chat_ids", {}).items()
                 }
+                self.saved_sessions = {
+                    k: SavedSession.from_dict(v)
+                    for k, v in state.get("saved_sessions", {}).items()
+                }
 
                 if any(not self._is_window_id(k) for k in self.window_states):
                     logger.info(
@@ -198,6 +244,7 @@ class SessionManager:
                 logger.warning("Failed to load state: %s", e)
                 self.window_states = {}
                 self.group_chat_ids = {}
+                self.saved_sessions = {}
                 pass
 
     async def resolve_stale_ids(self) -> None:
@@ -646,21 +693,26 @@ class SessionManager:
         encoded_cwd = self._encode_cwd(cwd)
         return config.claude_projects_path / encoded_cwd / f"{session_id}.jsonl"
 
+    def get_transcript_path(self, session_id: str, cwd: str) -> Path | None:
+        """Get the session's transcript file, or None when none is on disk."""
+        file_path = self._build_session_file_path(session_id, cwd)
+        if file_path and file_path.exists():
+            return file_path
+
+        # Fallback: glob search if direct path doesn't exist
+        matches = list(config.claude_projects_path.glob(f"*/{session_id}.jsonl"))
+        if matches:
+            logger.debug("Found session via glob: %s", matches[0])
+            return matches[0]
+        return None
+
     async def _get_session_direct(
         self, session_id: str, cwd: str
     ) -> ClaudeSession | None:
         """Get a ClaudeSession directly from session_id and cwd (no scanning)."""
-        file_path = self._build_session_file_path(session_id, cwd)
-
-        # Fallback: glob search if direct path doesn't exist
-        if not file_path or not file_path.exists():
-            pattern = f"*/{session_id}.jsonl"
-            matches = list(config.claude_projects_path.glob(pattern))
-            if matches:
-                file_path = matches[0]
-                logger.debug("Found session via glob: %s", file_path)
-            else:
-                return None
+        file_path = self.get_transcript_path(session_id, cwd)
+        if file_path is None:
+            return None
 
         # Single pass: read file once, extract summary + count messages
         summary = ""
@@ -789,6 +841,8 @@ class SessionManager:
             ):
                 other.user_id = None
                 other.thread_id = None
+        # LOCAL PATCH: a live window replaces the topic's saved session.
+        self.saved_sessions.pop(str(thread_id), None)
         ws = self.get_window_state(window_id)
         ws.user_id = user_id
         ws.thread_id = thread_id
@@ -820,6 +874,50 @@ class SessionManager:
             user_id,
         )
         return window_id
+
+    def save_thread_session(self, user_id: int, thread_id: int) -> SavedSession | None:
+        """LOCAL PATCH: swap a topic's window binding for its saved session.
+
+        Call before the window is killed. The status poller closes the topic
+        of any binding whose window is gone, so the binding has to go first.
+        Returns None, and changes nothing, when the topic is unbound or its
+        window never reported a session.
+        """
+        window_id = self.get_window_for_thread(user_id, thread_id)
+        if window_id is None:
+            return None
+        ws = self.window_states[window_id]
+        if not ws.session_id or not ws.cwd:
+            return None
+
+        saved = SavedSession(
+            user_id=user_id,
+            session_id=ws.session_id,
+            cwd=ws.cwd,
+            window_name=ws.window_name,
+            auto_named=ws.auto_named,
+        )
+        ws.user_id = None
+        ws.thread_id = None
+        self.saved_sessions[str(thread_id)] = saved
+        self._save_state()
+        logger.info(
+            "Saved session %s for thread %d (was %s)",
+            saved.session_id,
+            thread_id,
+            window_id,
+        )
+        return saved
+
+    def get_saved_session(self, thread_id: int) -> SavedSession | None:
+        """LOCAL PATCH: look up the saved session of a topic with no window."""
+        return self.saved_sessions.get(str(thread_id))
+
+    def drop_saved_session(self, thread_id: int) -> None:
+        """LOCAL PATCH: forget a topic's saved session, so nothing resumes it."""
+        if self.saved_sessions.pop(str(thread_id), None) is not None:
+            self._save_state()
+            logger.info("Dropped saved session for thread %d", thread_id)
 
     def get_window_for_thread(self, user_id: int, thread_id: int) -> str | None:
         """Look up the window_id bound to a thread."""

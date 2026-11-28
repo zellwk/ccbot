@@ -51,6 +51,7 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaDocument,
+    Message,
     Update,
 )
 from telegram.constants import ChatAction
@@ -142,7 +143,7 @@ from .handlers.reap import reap_loop
 from .handlers.status_polling import status_poll_loop
 from .scheduler import chain_on_close, forget_closed_topic, scheduled_jobs_loop
 from .screenshot import text_to_image
-from .session import session_manager
+from .session import SavedSession, session_manager
 from .token_usage import read_usage
 from .topic_namer import is_placeholder, maybe_autoname
 from .session_monitor import NewMessage, SessionMonitor
@@ -261,19 +262,29 @@ async def _resolve_window_for_thread(
     pending_text: str,
     reply_to: Any,
 ) -> str | None:
-    """Return the window bound to this topic, or start one and return None.
+    """Return the live window bound to this topic, or start one and return None.
 
-    None means the caller is done: the topic is either waiting on a pick from
-    the window picker, or a fresh session now holds ``pending_text``. Shared by
-    the text, photo and voice handlers so all three enter a topic the same way.
+    None means the caller is done: a resumed or fresh session now holds
+    ``pending_text``. Shared by the text, photo, media and voice handlers so
+    every message type enters a topic the same way.
     """
     wid = session_manager.get_window_for_thread(user.id, thread_id)
-    if wid is not None:
+    if wid is not None and await tmux_manager.find_window_by_id(wid):
         return wid
 
     if context.user_data is not None:
         context.user_data["_pending_thread_id"] = thread_id
         context.user_data["_pending_thread_text"] = pending_text
+
+    # LOCAL PATCH: resumes the session of a window that's gone. The reaper
+    # saves an idle window's session before closing it. A binding to a window
+    # that died some other way is saved here, at the first message after.
+    if wid is not None:
+        session_manager.save_thread_session(user.id, thread_id)
+    saved = session_manager.get_saved_session(thread_id)
+    if saved:
+        await _resume_saved_session(context, user, thread_id, saved, reply_to)
+        return None
 
     # LOCAL PATCH: no window picker, no directory browser, no resume picker. An
     # unbound topic starts a fresh session in ccbot's own cwd. Upstream offers
@@ -296,6 +307,55 @@ async def _resolve_window_for_thread(
         origin_message=reply_to,
     )
     return None
+
+
+# LOCAL PATCH: posted when a saved session's transcript is gone.
+NEW_SESSION_FALLBACK_TEXT = (
+    "I couldn't find this topic's earlier conversation, so I started a new "
+    "session. Your message went to it."
+)
+
+
+async def _resume_saved_session(
+    context: ContextTypes.DEFAULT_TYPE,
+    user: Any,
+    thread_id: int,
+    saved: SavedSession,
+    reply_to: Any,
+) -> None:
+    """LOCAL PATCH: reopen a topic's saved session and forward the pending message.
+
+    A session whose transcript is gone can't be resumed, so a fresh one starts
+    in the same folder and the topic is told. A window that fails to open
+    leaves the saved session in place for the next message to retry.
+    """
+    transcript_path = session_manager.get_transcript_path(saved.session_id, saved.cwd)
+    resume_session_id = saved.session_id if transcript_path else None
+    logger.info(
+        "Saved session: reopening %s at %s (user=%d, thread=%d, resume=%s)",
+        saved.session_id,
+        saved.cwd,
+        user.id,
+        thread_id,
+        resume_session_id is not None,
+    )
+    await _create_and_bind_window(
+        None,
+        context,
+        user,
+        saved.cwd,
+        thread_id,
+        resume_session_id=resume_session_id,
+        origin_message=reply_to,
+        window_name=saved.window_name or None,
+    )
+
+    wid = session_manager.get_window_for_thread(user.id, thread_id)
+    if wid is None:
+        return
+    session_manager.mark_auto_named(wid, saved.auto_named)
+    if transcript_path is None:
+        await safe_reply(reply_to, NEW_SESSION_FALLBACK_TEXT)
 
 
 # --- Command handlers ---
@@ -384,6 +444,17 @@ async def unbind_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await safe_reply(update.message, "❌ This command only works in a topic.")
         return
 
+    # LOCAL PATCH: a topic whose idle window was closed holds a saved session
+    saved = session_manager.get_saved_session(thread_id)
+    if saved:
+        session_manager.drop_saved_session(thread_id)
+        await safe_reply(
+            update.message,
+            f"✅ Topic unbound from its saved session '{saved.window_name}'.\n"
+            "Send a message to start a fresh session, or /resume to reopen an earlier one.",
+        )
+        return
+
     wid = session_manager.get_window_for_thread(user.id, thread_id)
     if not wid:
         await safe_reply(update.message, "❌ No session bound to this topic.")
@@ -465,6 +536,8 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await safe_reply(update.message, f"❌ No sessions found in {start_path}.")
         return
 
+    # LOCAL PATCH: the topic's saved session goes too, even if the pick is cancelled
+    session_manager.drop_saved_session(thread_id)
     wid = session_manager.get_window_for_thread(user.id, thread_id)
     if wid:
         session_manager.unbind_thread(user.id, thread_id)
@@ -845,17 +918,6 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if wid is None:
         return
 
-    w = await tmux_manager.find_window_by_id(wid)
-    if not w:
-        display = session_manager.get_display_name(wid)
-        session_manager.unbind_thread(user.id, thread_id)
-        await safe_reply(
-            reply_to,
-            f"❌ Window '{display}' no longer exists. Binding removed.\n"
-            "Send a message to start a new session.",
-        )
-        return
-
     try:
         await update.message.chat.send_action(ChatAction.TYPING)
     except Exception as e:
@@ -957,17 +1019,6 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if wid is None:
         return
 
-    w = await tmux_manager.find_window_by_id(wid)
-    if not w:
-        display = session_manager.get_display_name(wid)
-        session_manager.unbind_thread(user.id, thread_id)
-        await safe_reply(
-            reply_to,
-            f"❌ Window '{display}' no longer exists. Binding removed.\n"
-            "Send a message to start a new session.",
-        )
-        return
-
     try:
         await message.chat.send_action(ChatAction.TYPING)
     except Exception as e:
@@ -1036,17 +1087,6 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     wid = await _resolve_window_for_thread(context, user, thread_id, text, reply_to)
     if wid is None:
-        return
-
-    w = await tmux_manager.find_window_by_id(wid)
-    if not w:
-        display = session_manager.get_display_name(wid)
-        session_manager.unbind_thread(user.id, thread_id)
-        await safe_reply(
-            reply_to,
-            f"❌ Window '{display}' no longer exists. Binding removed.\n"
-            "Send a message to start a new session.",
-        )
         return
 
     try:
@@ -1241,23 +1281,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     # Bound topic — forward to bound window
-    w = await tmux_manager.find_window_by_id(wid)
-    if not w:
-        display = session_manager.get_display_name(wid)
-        logger.info(
-            "Stale binding: window %s gone, unbinding (user=%d, thread=%d)",
-            display,
-            user.id,
-            thread_id,
-        )
-        session_manager.unbind_thread(user.id, thread_id)
-        await safe_reply(
-            update.message,
-            f"❌ Window '{display}' no longer exists. Binding removed.\n"
-            "Send a message to start a new session.",
-        )
-        return
-
     # Cosmetic / outbound-Telegram steps below must NEVER abort the handler
     # before the message is injected into tmux. On flaky networks the "typing…"
     # indicator (send_action) and status enqueue time out (telegram.error.TimedOut);
@@ -1282,7 +1305,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     # capture_pane is a local tmux call, but handle_interactive_ui hits the network —
     # isolate the whole block so a failure can't prevent the injection below.
     try:
-        pane_text = await tmux_manager.capture_pane(w.window_id)
+        pane_text = await tmux_manager.capture_pane(wid)
         if pane_text and is_interactive_ui(pane_text):
             # UI detected — show it to user, then send text (acts as Enter)
             logger.info(
@@ -1329,11 +1352,13 @@ async def _create_and_bind_window(
     selected_path: str,
     pending_thread_id: int | None,
     resume_session_id: str | None = None,
-    origin_message: object | None = None,
+    origin_message: Message | None = None,
+    window_name: str | None = None,
 ) -> None:
     """Create a tmux window, bind it to a topic, and forward pending text.
 
     Shared by CB_DIR_CONFIRM (no sessions), CB_SESSION_NEW, and CB_SESSION_SELECT.
+    LOCAL PATCH: a resumed saved session passes window_name to keep its name.
     """
     from telegram import CallbackQuery, User
 
@@ -1348,7 +1373,7 @@ async def _create_and_bind_window(
             await safe_reply(origin_message, text)
 
     success, message, created_wname, created_wid = await tmux_manager.create_window(
-        selected_path, resume_session_id=resume_session_id
+        selected_path, window_name=window_name, resume_session_id=resume_session_id
     )
     if success:
         logger.info(

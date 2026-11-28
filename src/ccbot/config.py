@@ -10,6 +10,7 @@ Key class: Config (singleton instantiated as `config`).
 
 import logging
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -90,6 +91,12 @@ class Config:
 
         self.monitor_poll_interval = float(os.getenv("MONITOR_POLL_INTERVAL", "2.0"))
 
+        # LOCAL PATCH: how long a bound window sits idle before the reaper
+        # closes it and saves its session for the topic. Takes 90s, 45m or 1h.
+        self.tmux_idle_timeout_seconds = parse_duration_seconds(
+            os.getenv("CCBOT_TMUX_IDLE_TIMEOUT", "1h")
+        )
+
         # Display user messages in history and real-time notifications
         # When True, user messages are shown with a 👤 prefix
         self.show_user_messages = (
@@ -104,9 +111,7 @@ class Config:
 
         # Send Claude's thinking blocks to Telegram as messages.
         # When False the live status message is the only "working" signal.
-        self.show_thinking = (
-            os.getenv("CCBOT_SHOW_THINKING", "true").lower() != "false"
-        )
+        self.show_thinking = os.getenv("CCBOT_SHOW_THINKING", "true").lower() != "false"
 
         # Restrict tool call notifications to these tool names (comma-separated).
         # Empty means every tool is shown.
@@ -164,6 +169,20 @@ class Config:
     def is_user_allowed(self, user_id: int) -> bool:
         """Check if a user is in the allowed list."""
         return user_id in self.allowed_users
+
+
+_DURATION_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600}
+
+
+def parse_duration_seconds(text: str) -> float:
+    """Parse a duration such as 90s, 45m or 1h into seconds."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh])\s*", text.lower())
+    if not match:
+        raise ValueError(
+            f"Duration {text!r} needs a number and a unit: 90s, 45m or 1h."
+        )
+    amount, unit = match.groups()
+    return float(amount) * _DURATION_UNIT_SECONDS[unit]
 
 
 config = Config()
