@@ -132,7 +132,7 @@ class TestResumeOnMessage:
         assert topic.sm.get_window_state(NEW_WINDOW).session_id == SESSION_ID
         assert topic.sm.get_window_state(NEW_WINDOW).auto_named is True
         assert topic.sm.get_saved_session(THREAD) is None
-        assert NEW_SESSION_FALLBACK_TEXT not in topic.replies()
+        assert topic.replies() == []
 
     @pytest.mark.asyncio
     async def test_missing_transcript_starts_fresh_and_says_so(self, topic: Topic):
@@ -146,7 +146,7 @@ class TestResumeOnMessage:
         )
         assert topic.sent_texts() == ["are the servers still up?"]
         assert topic.sm.get_window_for_thread(USER, THREAD) == NEW_WINDOW
-        assert topic.replies()[-1] == NEW_SESSION_FALLBACK_TEXT
+        assert topic.replies() == [NEW_SESSION_FALLBACK_TEXT]
 
     @pytest.mark.asyncio
     async def test_binding_to_a_dead_window_resumes_its_session(self, topic: Topic):

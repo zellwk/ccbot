@@ -1484,15 +1484,18 @@ async def _create_and_bind_window(
             if session_name:
                 session_manager.mark_auto_named(created_wid, True)
 
-            status = "Resumed" if resume_session_id else "Created"
-            await _notify(f"✅ {message}\n\n{status}. Send messages here.")
-
             # Send pending text if any
             pending_text = (
                 context.user_data.get("_pending_thread_text")
                 if context.user_data
                 else None
             )
+
+            # LOCAL PATCH: a window opened for a waiting message posts nothing.
+            # Claude's reply confirms it, and "Window created" above logs it.
+            if not pending_text:
+                status = "Resumed" if resume_session_id else "Created"
+                await _notify(f"✅ {message}\n\n{status}. Send messages here.")
             if pending_text:
                 logger.debug(
                     "Forwarding pending text to window %s (len=%d)",
