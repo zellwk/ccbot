@@ -51,7 +51,8 @@ class WindowState:
         session_id: Associated Claude session ID (empty if not yet detected)
         cwd: Working directory for direct file path construction
         window_name: Display name — mirrors the tmux window name
-        auto_named: Topic has a real name — skip auto-naming from now on
+        auto_named: Topic has a real name, so session_map's launch-time
+            window name no longer overwrites window_name
         user_id: Telegram user whose topic is bound here (None if unbound)
         thread_id: Telegram topic thread bound here (None if unbound)
     """
@@ -116,6 +117,11 @@ class SessionManager:
     group_chat_ids: "user_id:thread_id" -> group chat_id (for supergroup
     routing). Stays separate because it is keyed by thread, is written before
     a window exists, and must outlive unbinding.
+
+    topic_names: "chat_id:thread_id" -> the topic's name in Telegram. The Bot
+    API has no call that reads a topic's name, so ccbot keeps the one each
+    created and edited service message carries. A fresh session takes it as
+    its own name. Keyed by thread for the same reasons as group_chat_ids.
     """
 
     window_states: dict[str, WindowState] = field(default_factory=dict)
@@ -128,6 +134,7 @@ class SessionManager:
     # History: originally added in 5afc111, erroneously removed in 26cb81f,
     # restored in PR #23.
     group_chat_ids: dict[str, int] = field(default_factory=dict)
+    topic_names: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._load_state()
@@ -137,6 +144,7 @@ class SessionManager:
             "version": 2,
             "window_states": {k: v.to_dict() for k, v in self.window_states.items()},
             "group_chat_ids": self.group_chat_ids,
+            "topic_names": self.topic_names,
         }
         atomic_write_json(config.state_file, state)
         logger.debug("State saved to %s", config.state_file)
@@ -187,6 +195,7 @@ class SessionManager:
                 self.group_chat_ids = {
                     k: int(v) for k, v in state.get("group_chat_ids", {}).items()
                 }
+                self.topic_names = dict(state.get("topic_names", {}))
 
                 if any(not self._is_window_id(k) for k in self.window_states):
                     logger.info(
@@ -198,6 +207,7 @@ class SessionManager:
                 logger.warning("Failed to load state: %s", e)
                 self.window_states = {}
                 self.group_chat_ids = {}
+                self.topic_names = {}
                 pass
 
     async def resolve_stale_ids(self) -> None:
@@ -439,6 +449,17 @@ class SessionManager:
         self.get_window_state(window_id).window_name = new_name
         self._save_state()
         logger.info("Updated display name: window_id %s -> '%s'", window_id, new_name)
+
+    # --- Topic names ---
+
+    def get_topic_name(self, chat_id: int, thread_id: int) -> str | None:
+        """Get the topic's name as Telegram last reported it, or None."""
+        return self.topic_names.get(f"{chat_id}:{thread_id}")
+
+    def set_topic_name(self, chat_id: int, thread_id: int, name: str) -> None:
+        """Record the topic's name from a created or edited service message."""
+        self.topic_names[f"{chat_id}:{thread_id}"] = name
+        self._save_state()
 
     # --- Group chat ID management (supergroup forum topic routing) ---
 

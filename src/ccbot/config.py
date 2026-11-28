@@ -104,9 +104,7 @@ class Config:
 
         # Send Claude's thinking blocks to Telegram as messages.
         # When False the live status message is the only "working" signal.
-        self.show_thinking = (
-            os.getenv("CCBOT_SHOW_THINKING", "true").lower() != "false"
-        )
+        self.show_thinking = os.getenv("CCBOT_SHOW_THINKING", "true").lower() != "false"
 
         # Restrict tool call notifications to these tool names (comma-separated).
         # Empty means every tool is shown.
@@ -121,18 +119,9 @@ class Config:
             os.getenv("CCBOT_SHOW_HIDDEN_DIRS", "").lower() == "true"
         )
 
-        # Auto-name a topic after this many user turns. 0 disables it.
-        self.autoname_after_turns = int(os.getenv("CCBOT_AUTONAME_AFTER", "3"))
-
-        # Local Ollama model that writes the title — no Claude tokens spent.
-        self.autoname_model = os.getenv("CCBOT_AUTONAME_MODEL", "gemma3:4b")
-        self.autoname_ollama_url = os.getenv(
-            "CCBOT_OLLAMA_URL", "http://localhost:11434"
-        ).rstrip("/")
-
-        # Topic names that count as "not named yet". Renaming a topic back to
-        # one of these re-arms auto-naming for that thread.
-        self.autoname_placeholders = {
+        # Topic names that count as "not named yet". A session never takes one
+        # of these as its name.
+        self.placeholder_topic_names = {
             name.strip().lower()
             for name in os.getenv(
                 "CCBOT_AUTONAME_PLACEHOLDERS", "new chat,new topic,untitled"

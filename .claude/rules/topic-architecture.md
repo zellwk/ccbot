@@ -68,6 +68,18 @@ SessionMonitor reads new message (session_id = "uuid-xxx")
 
 **Topic lifecycle**: Closing/deleting a topic auto-kills the associated tmux window and unbinds the thread. Stale bindings (window deleted externally) are cleaned up by the status polling loop.
 
+## One Name per Topic and Session
+
+A topic, its tmux window and its Claude session carry one name. `name_sync.py` moves it both ways:
+
+- **Topic follows session.** Claude Code writes a `custom-title` entry to the transcript whenever the session gets a name: from the session-title hook on the first prompt, `/rename`, or `--name`. SessionMonitor reports the newest one per poll, and `follow_session_name` renames the topic and window. A topic that already carries the name is skipped, which covers Claude Code repeating a name and the `/rename` echo of a Telegram rename. `ai-title` entries are ignored: under `--agent` they hold the agent's name.
+- **Session follows topic.** A Telegram rename to a real name types `/rename <name>` into the window. It is typed only while Claude idles at its prompt (`is_idle_at_prompt`). Otherwise it waits per window, and the status poller sends it on the first idle tick. A newer rename replaces a waiting one.
+- **Launch.** A fresh session in a named topic runs with `--name <topic name>`, so the hook leaves it alone, and the window takes the topic's name. `--resume` keeps the session's own name. A job's resumed session gets the job topic's name through `/rename`.
+
+Placeholder names (`CCBOT_AUTONAME_PLACEHOLDERS`, default `new chat,new topic,untitled`) never move to the session.
+
+The Bot API can't read a topic's name, so `topic_names` in state.json keeps the name from each `forum_topic_created` and `forum_topic_edited` service message, keyed `chat_id:thread_id`.
+
 ## Session Lifecycle
 
 **Startup cleanup**: On bot startup, all tracked sessions not present in session_map are cleaned up, preventing monitoring of closed sessions.

@@ -4,6 +4,7 @@ Provides background polling of terminal status lines for all active users:
   - Detects Claude Code status (working, waiting, etc.)
   - Detects interactive UIs (permission prompts) not triggered via JSONL
   - Updates status messages in Telegram
+  - Types a waiting /rename once the pane goes idle (name_sync)
   - Polls thread_bindings (each topic = one window)
 
 Key components:
@@ -17,6 +18,7 @@ import logging
 
 from telegram import Bot
 
+from ..name_sync import send_session_rename
 from ..session import session_manager
 from ..terminal_parser import is_interactive_ui, is_post_turn_status, parse_status_line
 from ..tmux_manager import tmux_manager
@@ -63,6 +65,8 @@ async def update_status_message(
     if not pane_text:
         # Transient capture failure - keep existing status message
         return
+
+    await send_session_rename(window_id, pane_text)
 
     interactive_window = get_interactive_window(user_id, thread_id)
     should_check_new_ui = True

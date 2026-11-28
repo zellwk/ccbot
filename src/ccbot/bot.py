@@ -20,6 +20,9 @@ Core responsibilities:
   - Automatic cleanup: closing a topic kills the associated window
     (topic_closed_handler). Unsupported content (stickers, etc.)
     is rejected with a warning (unsupported_content_handler).
+  - Names: a topic and its session share one name (name_sync). The topic
+    created and edited handlers record each topic's name, and a rename in
+    Telegram reaches the session as /rename.
   - Bot lifecycle management: post_init, post_shutdown, create_bot.
 
 Handler modules (in handlers/):
@@ -51,6 +54,7 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaDocument,
+    Message,
     Update,
 )
 from telegram.constants import ChatAction
@@ -144,7 +148,12 @@ from .scheduler import chain_on_close, forget_closed_topic, scheduled_jobs_loop
 from .screenshot import text_to_image
 from .session import session_manager
 from .token_usage import read_usage
-from .topic_namer import is_placeholder, maybe_autoname
+from .name_sync import (
+    follow_session_name,
+    follow_topic_name,
+    get_session_name,
+    is_placeholder,
+)
 from .session_monitor import NewMessage, SessionMonitor
 from .terminal_parser import (
     extract_bash_output,
@@ -204,9 +213,8 @@ def _get_thread_id(update: Update) -> int | None:
     return tid
 
 
-# Placeholder name for a bot-opened topic. topic_namer keys auto-renaming off
-# the window's auto_named flag, not the topic name, so this gets replaced once
-# the session has enough turns.
+# Placeholder name for a bot-opened topic. The session never takes it, so the
+# topic gets the name the session-title hook gives the session instead.
 NEW_TOPIC_NAME = "New chat"
 
 
@@ -658,10 +666,25 @@ async def topic_closed_handler(
     forget_closed_topic(thread_id)
 
 
+async def topic_created_handler(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Record a new topic's name, so the topic's first session can take it."""
+    msg = update.message
+    if not msg or not msg.forum_topic_created:
+        return
+
+    thread_id = _get_thread_id(update)
+    if thread_id is None:
+        return
+
+    session_manager.set_topic_name(msg.chat_id, thread_id, msg.forum_topic_created.name)
+
+
 async def topic_edited_handler(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    """Handle topic rename — sync new name to tmux window and internal state."""
+    """Handle topic rename — sync new name to tmux window, session and state."""
     msg = update.message
     if not msg or not msg.forum_topic_edited:
         return
@@ -675,10 +698,13 @@ async def topic_edited_handler(
     if thread_id is None:
         return
 
-    # A rename ccbot made itself — an auto-name. Telegram posts a service
-    # message anyway, so delete it rather than show a rename nobody made. The
-    # service message comes from the bot, so this runs before the allowed-user
-    # gate.
+    # Records every rename, the bot's own included, for the next fresh session
+    session_manager.set_topic_name(msg.chat_id, thread_id, new_name)
+
+    # A rename ccbot made itself, to follow the session's name. Telegram posts
+    # a service message anyway, so delete it rather than show a rename nobody
+    # made. The service message comes from the bot, so this runs before the
+    # allowed-user gate.
     if consume_rename_echo(msg.chat_id, thread_id, new_name):
         try:
             await context.bot.delete_message(
@@ -703,9 +729,9 @@ async def topic_edited_handler(
     old_name = session_manager.get_display_name(wid)
     await tmux_manager.rename_window(wid, new_name)
     session_manager.update_display_name(wid, new_name)
-    # A name Zell picked is final — unless he picks a placeholder, which asks
-    # for a fresh auto-name after the next message.
+    # A placeholder leaves the window's launch-time name free to come back
     session_manager.mark_auto_named(wid, not is_placeholder(new_name))
+    await follow_topic_name(wid, new_name)
     logger.info(
         "Topic renamed: '%s' -> '%s' (window=%s, user=%d, thread=%d)",
         old_name,
@@ -1301,9 +1327,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await safe_reply(reply_to, f"❌ {message}")
         return
 
-    # Name the topic once the thread has enough turns to have a direction
-    asyncio.create_task(maybe_autoname(context.bot, user.id, thread_id, wid))
-
     # Start background capture for ! bash command output
     if text.startswith("!") and len(text) > 1:
         bash_cmd = text[1:]  # strip leading "!"
@@ -1329,7 +1352,7 @@ async def _create_and_bind_window(
     selected_path: str,
     pending_thread_id: int | None,
     resume_session_id: str | None = None,
-    origin_message: object | None = None,
+    origin_message: Message | None = None,
 ) -> None:
     """Create a tmux window, bind it to a topic, and forward pending text.
 
@@ -1347,8 +1370,16 @@ async def _create_and_bind_window(
         elif origin_message is not None:
             await safe_reply(origin_message, text)
 
+    # A fresh session in a named topic starts under the topic's name
+    session_name = None
+    if pending_thread_id is not None:
+        chat_id = session_manager.resolve_chat_id(user.id, pending_thread_id)
+        session_name = get_session_name(
+            session_manager.get_topic_name(chat_id, pending_thread_id)
+        )
+
     success, message, created_wname, created_wid = await tmux_manager.create_window(
-        selected_path, resume_session_id=resume_session_id
+        selected_path, resume_session_id=resume_session_id, session_name=session_name
     )
     if success:
         logger.info(
@@ -1410,6 +1441,8 @@ async def _create_and_bind_window(
             session_manager.bind_thread(
                 user.id, pending_thread_id, created_wid, window_name=created_wname
             )
+            if session_name:
+                session_manager.mark_auto_named(created_wid, True)
 
             status = "Resumed" if resume_session_id else "Created"
             await _notify(f"✅ {message}\n\n{status}. Send messages here.")
@@ -2210,8 +2243,12 @@ async def post_init(application: Application) -> None:
     async def agent_change_callback(window_id: str) -> None:
         await announce_agent_change(window_id, application.bot)
 
+    async def title_callback(session_id: str, title: str) -> None:
+        await follow_session_name(application.bot, session_id, title)
+
     monitor.set_message_callback(message_callback)
     monitor.set_agent_change_callback(agent_change_callback)
+    monitor.set_title_callback(title_callback)
     monitor.start()
     session_monitor = monitor
     logger.info("Session monitor started")
@@ -2297,7 +2334,14 @@ def create_bot() -> Application:
             topic_closed_handler,
         )
     )
-    # Topic edited event — sync renamed topic to tmux window
+    # Topic created event — record the topic's name
+    application.add_handler(
+        MessageHandler(
+            filters.StatusUpdate.FORUM_TOPIC_CREATED,
+            topic_created_handler,
+        )
+    )
+    # Topic edited event — sync renamed topic to tmux window and session
     application.add_handler(
         MessageHandler(
             filters.StatusUpdate.FORUM_TOPIC_EDITED,

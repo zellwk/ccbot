@@ -86,7 +86,12 @@ class FakeTmux:
         self.live.discard(window_id)
         self.killed.append(window_id)
 
-    async def create_window(self, cwd: str, resume_session_id: str | None = None):
+    async def create_window(
+        self,
+        cwd: str,
+        resume_session_id: str | None = None,
+        session_name: str | None = None,
+    ):
         return False, "no tmux in tests", "", ""
 
 

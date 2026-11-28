@@ -77,6 +77,7 @@ from telegram import Bot
 from .config import config
 from .handlers.cleanup import end_session
 from .handlers.message_sender import DeadThread, safe_send
+from .name_sync import follow_topic_name, get_session_name
 from .session import session_manager
 from .telegram_sender import split_message
 from .tmux_manager import tmux_manager
@@ -244,7 +245,9 @@ async def _open_session_for_job(bot: Bot, job: dict[str, Any]) -> None:
     # The work is already done, so the window carries on that same session rather
     # than starting cold and being asked the same question twice.
     created, detail, window_name, window_id = await tmux_manager.create_window(
-        job["cwd"], resume_session_id=report.session_id or None
+        job["cwd"],
+        resume_session_id=report.session_id or None,
+        session_name=get_session_name(job["topic"]),
     )
     if not created:
         logger.error("Job %s: window failed: %s", job["name"], detail)
@@ -257,10 +260,14 @@ async def _open_session_for_job(bot: Bot, job: dict[str, Any]) -> None:
         window_id, timeout=SESSION_MAP_TIMEOUT
     )
     session_manager.bind_thread(user_id, thread_id, window_id, window_name=window_name)
-    # A job's topic is named on purpose. Setting auto_named here is what
-    # topic_namer.maybe_autoname() checks before it renames anything, so the
-    # local model leaves these rooms alone.
     session_manager.mark_auto_named(window_id, True)
+
+    # A job's topic is named on purpose. A resumed session started headless
+    # with no name, and the session-title hook would name it on the first
+    # reply, which the topic then follows. Naming it after the topic first
+    # keeps the topic's name.
+    if report.session_id:
+        await follow_topic_name(window_id, job["topic"])
 
     logger.info(
         "Job %s: reported in topic %d (window %s)", job["name"], thread_id, window_id

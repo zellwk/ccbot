@@ -1,7 +1,8 @@
 """JSONL transcript parser for Claude Code session files.
 
 Parses Claude Code session JSONL files and extracts structured messages.
-Handles: text, thinking, tool_use, tool_result, local_command, and user messages.
+Handles: text, thinking, tool_use, tool_result, local_command, and user messages,
+plus the session's name (custom-title entries).
 Tool pairing: tool_use blocks in assistant messages are matched with
 tool_result blocks in subsequent user messages via tool_use_id.
 
@@ -108,6 +109,20 @@ class TranscriptParser:
     def is_user_message(data: dict) -> bool:
         """Check if this is a user message."""
         return data.get("type") == "user"
+
+    @staticmethod
+    def get_custom_title(entries: list[dict]) -> str | None:
+        """Return the newest session name among the entries, or None.
+
+        Claude Code writes a ``custom-title`` entry each time the session gets a
+        name, from the session-title hook, ``/rename`` or ``--name``. An
+        ``ai-title`` entry is skipped: in a session started with ``--agent`` it
+        holds the agent's name.
+        """
+        for entry in reversed(entries):
+            if entry.get("type") == "custom-title" and entry.get("customTitle"):
+                return entry["customTitle"]
+        return None
 
     @staticmethod
     def extract_text_only(content_list: list[Any]) -> str:
@@ -465,9 +480,8 @@ class TranscriptParser:
             # resumes a session that ended mid-turn ("No response requested.").
             # Nobody said it, so it stays out of Telegram. API errors share the
             # model name but carry isApiErrorMessage, and those still go through.
-            if (
-                message.get("model") == "<synthetic>"
-                and not data.get("isApiErrorMessage")
+            if message.get("model") == "<synthetic>" and not data.get(
+                "isApiErrorMessage"
             ):
                 continue
             content = message.get("content", "")

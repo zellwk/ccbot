@@ -1,8 +1,8 @@
 """Topic renames this bot made itself, whose service message is noise.
 
 Telegram posts a "changed the topic name" service message for every
-``editForumTopic`` call, including ccbot's own — an auto-name landing on a
-topic that has said enough to be titled. Registering the rename here lets the
+``editForumTopic`` call, including ccbot's own — a topic taking the name its
+session just got. Registering the rename here lets the
 topic-edited handler delete the echo instead of showing a rename nobody made.
 """
 
