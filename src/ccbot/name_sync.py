@@ -17,7 +17,8 @@ so the hook leaves it alone.
 A placeholder name ("New chat") never moves to the session. It only marks a
 topic that has no name yet.
 
-Key functions: follow_session_name(), follow_topic_name(), send_session_rename().
+Key functions: follow_session_name(), follow_topic_name(), send_session_rename(),
+has_pending_rename().
 """
 
 import logging
@@ -94,6 +95,11 @@ async def follow_topic_name(window_id: str, name: str) -> None:
     _pending_renames[window_id] = name
     pane_text = await tmux_manager.capture_pane(window_id)
     await send_session_rename(window_id, pane_text)
+
+
+def has_pending_rename(window_id: str) -> bool:
+    """Report whether the window's session still waits to take a topic rename."""
+    return window_id in _pending_renames
 
 
 async def send_session_rename(window_id: str, pane_text: str | None) -> None:

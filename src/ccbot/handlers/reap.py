@@ -17,8 +17,8 @@ bound window for a dead topic comes from Telegram's own answer. An unbound
 window has no topic to ask about, so only long idleness reaps it.
 
 LOCAL PATCH: a bound window idle for CCBOT_TMUX_IDLE_TIMEOUT is closed too,
-unless background work is still running in it (background_work) or it shows
-a prompt waiting on the user. Its topic stays open and keeps the session
+unless background work is still running in it (background_work), it shows
+a prompt waiting on the user, or a topic rename still waits to reach it. Its topic stays open and keeps the session
 saved in place of the binding, so the next message there resumes it.
 
 Key function: reap_dead_topics().
@@ -39,6 +39,7 @@ from ..background_work import (
     read_pending_work,
 )
 from ..config import config
+from ..name_sync import has_pending_rename
 from ..session import session_manager
 from ..terminal_parser import is_interactive_ui, parse_status_line
 from ..tmux_manager import tmux_manager
@@ -113,6 +114,9 @@ async def reap_dead_topics(bot: Bot) -> int:
         if idle < config.tmux_idle_timeout_seconds:
             continue
         if await _is_waiting_on_user(window_id):
+            continue
+        # A rename typed after the kill would never reach the session
+        if has_pending_rename(window_id):
             continue
         if await _has_background_work(window_id):
             continue

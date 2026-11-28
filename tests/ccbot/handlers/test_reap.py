@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from telegram.error import BadRequest, RetryAfter
 
+from ccbot import name_sync
 from ccbot.config import config
 from ccbot.handlers import reap
 from ccbot.handlers.reap import _topic_verdict, reap_dead_topics
@@ -256,6 +257,16 @@ class TestIdleClose:
     ):
         idle_window.write_transcript(records(*FINISHED_TURN), IDLE_TIMEOUT + 60)
         idle_window.tmux.capture_pane = AsyncMock(return_value=sample_pane_permission)
+
+        assert await reap_dead_topics(idle_window.bot) == 0
+        idle_window.tmux.kill_window.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_keeps_window_with_a_rename_waiting(
+        self, idle_window: IdleWindow, monkeypatch
+    ):
+        idle_window.write_transcript(records(*FINISHED_TURN), IDLE_TIMEOUT + 60)
+        monkeypatch.setitem(name_sync._pending_renames, WINDOW, "Deploy check")
 
         assert await reap_dead_topics(idle_window.bot) == 0
         idle_window.tmux.kill_window.assert_not_called()
