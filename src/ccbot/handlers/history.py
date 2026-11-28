@@ -226,4 +226,3 @@ async def send_history(
         )
     else:
         await safe_reply(target, text, reply_markup=keyboard)
-
