@@ -2,14 +2,16 @@
 
 The topic follows a name the session gets, unless it already carries it. The
 session follows a name given to the topic, through a /rename typed only while
-Claude idles at its prompt.
+Claude idles at its prompt. A fresh session launches under its topic's name,
+unless Telegram picked that name itself.
 """
 
 from types import SimpleNamespace
 
 import pytest
+from telegram import ForumTopicCreated
 
-from ccbot import name_sync
+from ccbot import bot, name_sync
 from ccbot.session import SessionManager, WindowState
 
 BAR = "─" * 80
@@ -77,6 +79,14 @@ class TestTopicFollowsSession:
         assert env.tmux.window_names == {"@1": "Compare tmux and screen"}
         assert env.mgr.get_display_name("@1") == "Compare tmux and screen"
 
+    async def test_new_name_is_recorded_as_the_topic_name(self, env):
+        """A private chat sends no edited update for the bot's own rename."""
+        env.mgr.set_group_chat_id(1, 42, 1)
+
+        await name_sync.follow_session_name(env.bot, "sid", "Compare tmux and screen")
+
+        assert env.mgr.get_topic_name(1, 42) == "Compare tmux and screen"
+
     async def test_name_the_topic_already_has_renames_nothing(self, env):
         """A topic renamed in Telegram gets its own name back from /rename."""
         env.mgr.update_display_name("@1", "Compare tmux and screen")
@@ -124,3 +134,36 @@ class TestGetSessionName:
 
     def test_real_name_passes_through(self):
         assert name_sync.get_session_name("Tax filing") == "Tax filing"
+
+
+def _topic_created(name: str, is_name_implicit: bool | None) -> SimpleNamespace:
+    """Build the update for a topic's forum_topic_created service message."""
+    message = SimpleNamespace(
+        chat_id=1,
+        message_thread_id=42,
+        forum_topic_created=ForumTopicCreated(
+            name=name, icon_color=0x6FB9F0, is_name_implicit=is_name_implicit
+        ),
+    )
+    return SimpleNamespace(message=message, callback_query=None)
+
+
+class TestTopicCreated:
+    @pytest.fixture(autouse=True)
+    def bot_session_manager(self, env, monkeypatch):
+        monkeypatch.setattr(bot, "session_manager", env.mgr)
+
+    async def test_explicit_name_launches_session_under_it(self, env):
+        await bot.topic_created_handler(_topic_created("Tax filing", None), None)
+
+        assert name_sync.get_session_name(env.mgr.get_topic_name(1, 42)) == (
+            "Tax filing"
+        )
+
+    async def test_implicit_name_launches_session_unnamed(self, env):
+        """A private chat names a topic from its first message's start."""
+        update = _topic_created("Draft a thre...", True)
+        await bot.topic_created_handler(update, None)
+
+        assert env.mgr.get_topic_name(1, 42) is None
+        assert name_sync.get_session_name(env.mgr.get_topic_name(1, 42)) is None

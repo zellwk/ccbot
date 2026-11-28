@@ -41,6 +41,7 @@ Key functions: create_bot(), handle_new_message().
 import asyncio
 import io
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -669,7 +670,12 @@ async def topic_closed_handler(
 async def topic_created_handler(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    """Record a new topic's name, so the topic's first session can take it."""
+    """Record a new topic's name, so the topic's first session can take it.
+
+    A name Telegram picked itself isn't recorded. A private chat opens a topic
+    for a message and names it from the message's start, so the session-title
+    hook names the session instead.
+    """
     msg = update.message
     if not msg or not msg.forum_topic_created:
         return
@@ -678,7 +684,16 @@ async def topic_created_handler(
     if thread_id is None:
         return
 
-    session_manager.set_topic_name(msg.chat_id, thread_id, msg.forum_topic_created.name)
+    topic = msg.forum_topic_created
+    logger.info(
+        "Topic created: '%s' (thread=%d, is_name_implicit=%s)",
+        topic.name,
+        thread_id,
+        topic.is_name_implicit,
+    )
+    if topic.is_name_implicit:
+        return
+    session_manager.set_topic_name(msg.chat_id, thread_id, topic.name)
 
 
 async def topic_edited_handler(
@@ -742,6 +757,10 @@ async def topic_edited_handler(
     )
 
 
+# A bot mention attached to the command word, as in "/rename@ccbot_bot Foo"
+_BOT_MENTION_RE = re.compile(r"^(/\w+)@\w+")
+
+
 async def forward_command_handler(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -763,7 +782,7 @@ async def forward_command_handler(
 
     cmd_text = update.message.text or ""
     # The full text is already a slash command like "/clear" or "/compact foo"
-    cc_slash = cmd_text.split("@")[0]  # strip bot mention
+    cc_slash = _BOT_MENTION_RE.sub(r"\1", cmd_text)
     wid = session_manager.resolve_window_for_thread(user.id, thread_id)
     if not wid:
         await safe_reply(update.message, "❌ No session bound to this topic.")

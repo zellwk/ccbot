@@ -2,7 +2,7 @@
 
 The bot operates exclusively in Telegram Forum (topics) mode. There is **no** `active_sessions` mapping, **no** `/list` command, and **no** backward-compatibility logic for older non-topic modes. Every code path routes through a topic.
 
-A message that arrives outside any topic — the main chat view, which is where another app's share sheet lands — has no window to route to. `_open_topic_for_main_chat` calls `createForumTopic` (bots may create topics in private chats as of Bot API 9.3), mirrors the message in with `copyMessage`, and the handler continues against the new thread_id. Replies anchor on the bot's message in the new topic, not on the original in the main chat.
+A message that arrives outside any topic — the main chat view, which is where another app's share sheet lands — has no window to route to. `_open_topic_for_main_chat` calls `createForumTopic` (bots may create topics in private chats as of Bot API 9.4), mirrors the message in with `copyMessage`, and the handler continues against the new thread_id. Replies anchor on the bot's message in the new topic, not on the original in the main chat.
 
 ## 1 Topic = 1 Window = 1 Session
 
@@ -72,13 +72,15 @@ SessionMonitor reads new message (session_id = "uuid-xxx")
 
 A topic, its tmux window and its Claude session carry one name. `name_sync.py` moves it both ways:
 
-- **Topic follows session.** Claude Code writes a `custom-title` entry to the transcript whenever the session gets a name: from the session-title hook on the first prompt, `/rename`, or `--name`. SessionMonitor reports the newest one per poll, and `follow_session_name` renames the topic and window. A topic that already carries the name is skipped, which covers Claude Code repeating a name and the `/rename` echo of a Telegram rename. `ai-title` entries are ignored: under `--agent` they hold the agent's name.
+- **Topic follows session.** Claude Code writes a `custom-title` entry to the transcript whenever the session gets a name: from the session-title hook on the first prompt, `/rename`, or `--name`. SessionMonitor reports the newest one per poll, and `follow_session_name` renames the topic and window, and records the name in `topic_names`. A topic that already carries the name is skipped, which covers Claude Code repeating a name and the `/rename` echo of a Telegram rename. `ai-title` entries are ignored: under `--agent` they hold the agent's name.
 - **Session follows topic.** A Telegram rename to a real name types `/rename <name>` into the window. It is typed only while Claude idles at its prompt (`is_idle_at_prompt`). Otherwise it waits per window, and the status poller sends it on the first idle tick. A newer rename replaces a waiting one.
 - **Launch.** A fresh session in a named topic runs with `--name <topic name>`, so the hook leaves it alone, and the window takes the topic's name. `--resume` keeps the session's own name. A job's resumed session gets the job topic's name through `/rename`.
 
-Placeholder names (`CCBOT_AUTONAME_PLACEHOLDERS`, default `new chat,new topic,untitled`) never move to the session.
+Placeholder names (`CCBOT_AUTONAME_PLACEHOLDERS`, default `new chat,new topic,untitled`) never move to the session. Neither does a name Telegram picked itself. A private chat opens a topic for a message and names it from the message's start. Its `forum_topic_created` carries `is_name_implicit`, and `topic_created_handler` doesn't record such a name, so the session launches without `--name` and the session-title hook names it.
 
-The Bot API can't read a topic's name, so `topic_names` in state.json keeps the name from each `forum_topic_created` and `forum_topic_edited` service message, keyed `chat_id:thread_id`.
+A private chat sends no `forum_topic_edited` update, for the user's renames or the bot's. There, a Telegram rename doesn't reach the session. The user renames the session by sending `/rename <name>` in the topic instead. `forward_command_handler` strips a bot mention only from the command word (`/rename@bot Foo` → `/rename Foo`), so an "@" in the name stays. `expect_rename_echo` skips private chats, because no echo would come back to consume the entry.
+
+The Bot API can't read a topic's name, so `topic_names` in state.json keeps the name from each explicitly named `forum_topic_created`, each `forum_topic_edited` service message, and each rename `follow_session_name` makes, keyed `chat_id:thread_id`.
 
 ## Session Lifecycle
 

@@ -120,8 +120,9 @@ class SessionManager:
 
     topic_names: "chat_id:thread_id" -> the topic's name in Telegram. The Bot
     API has no call that reads a topic's name, so ccbot keeps the one each
-    created and edited service message carries. A fresh session takes it as
-    its own name. Keyed by thread for the same reasons as group_chat_ids.
+    created and edited service message carries, and each rename it makes
+    itself. A name Telegram picked itself isn't kept. A fresh session takes
+    it as its own name. Keyed by thread for the same reasons as group_chat_ids.
     """
 
     window_states: dict[str, WindowState] = field(default_factory=dict)

@@ -68,6 +68,9 @@ async def follow_session_name(bot: Bot, session_id: str, name: str) -> None:
         )
         expect_rename_echo(chat_id, thread_id, name)
 
+        # Records the name here, since a private chat sends no edited update
+        session_manager.set_topic_name(chat_id, thread_id, name)
+
         # Renames the tmux window to match
         await tmux_manager.rename_window(window_id, name)
         session_manager.update_display_name(window_id, name)
