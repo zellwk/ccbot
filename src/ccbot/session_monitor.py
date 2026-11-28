@@ -5,6 +5,7 @@ Runs an async polling loop that:
   2. Detects session_map changes (new/changed/deleted windows) and cleans up.
   3. Reads new JSONL lines from each session file using byte-offset tracking.
   4. Parses entries via TranscriptParser and emits NewMessage objects to a callback.
+  5. Reports a session's new name (a custom-title entry) to a second callback.
 
 Optimizations: mtime cache skips unchanged files; byte offset avoids re-reading.
 
@@ -78,6 +79,7 @@ class SessionMonitor:
         self._task: asyncio.Task | None = None
         self._message_callback: Callable[[NewMessage], Awaitable[None]] | None = None
         self._agent_change_callback: Callable[[str], Awaitable[None]] | None = None
+        self._title_callback: Callable[[str, str], Awaitable[None]] | None = None
         # Per-session pending tool_use state carried across poll cycles
         self._pending_tools: dict[str, dict[str, Any]] = {}  # session_id -> pending
         # Track last known session_map for detecting changes
@@ -96,6 +98,12 @@ class SessionMonitor:
     ) -> None:
         """Register a callback fired with the window_id whose session was replaced."""
         self._agent_change_callback = callback
+
+    def set_title_callback(
+        self, callback: Callable[[str, str], Awaitable[None]]
+    ) -> None:
+        """Register a callback fired with (session_id, name) when a session is named."""
+        self._title_callback = callback
 
     async def _get_active_cwds(self) -> set[str]:
         """Get normalized cwds of all active tmux windows."""
@@ -285,16 +293,23 @@ class SessionMonitor:
             logger.error("Error reading session file %s: %s", file_path, e)
         return new_entries
 
-    async def check_for_updates(self, active_session_ids: set[str]) -> list[NewMessage]:
-        """Check all sessions for new assistant messages.
+    async def check_for_updates(
+        self, active_session_ids: set[str]
+    ) -> tuple[list[NewMessage], dict[str, str]]:
+        """Check all sessions for new assistant messages and new names.
 
         Reads from last byte offset. Emits both intermediate
         (stop_reason=null) and complete messages.
 
         Args:
             active_session_ids: Set of session IDs currently in session_map
+
+        Returns:
+            The new messages, and session_id -> newest name for each session
+            whose new lines name it.
         """
         new_messages = []
+        new_titles: dict[str, str] = {}
 
         # Scan projects to get available session files
         sessions = await self.scan_projects()
@@ -353,6 +368,10 @@ class SessionMonitor:
                         f"session {session_info.session_id}"
                     )
 
+                title = TranscriptParser.get_custom_title(new_entries)
+                if title:
+                    new_titles[session_info.session_id] = title
+
                 # Parse new entries using the shared logic, carrying over pending tools
                 carry = self._pending_tools.get(session_info.session_id, {})
                 parsed_entries, remaining = TranscriptParser.parse_entries(
@@ -392,7 +411,7 @@ class SessionMonitor:
                 logger.debug(f"Error processing session {session_info.session_id}: {e}")
 
         self.state.save_if_dirty()
-        return new_messages
+        return new_messages, new_titles
 
     async def _load_current_session_map(self) -> dict[str, str]:
         """Load current session_map and return window_key -> session_id mapping.
@@ -523,7 +542,16 @@ class SessionMonitor:
                             logger.error(f"Agent change callback error: {e}")
 
                 # Check for new messages (all I/O is async)
-                new_messages = await self.check_for_updates(active_session_ids)
+                new_messages, new_titles = await self.check_for_updates(
+                    active_session_ids
+                )
+
+                if self._title_callback:
+                    for session_id, title in new_titles.items():
+                        try:
+                            await self._title_callback(session_id, title)
+                        except Exception as e:  # noqa: BLE001 - a failed rename must not stop the poll
+                            logger.error(f"Title callback error: {e}")
 
                 for msg in new_messages:
                     status = "complete" if msg.is_complete else "streaming"

@@ -70,6 +70,7 @@
 Additional modules:
   screenshot.py       ─ Terminal text → PNG rendering (ANSI color, font fallback)
   transcribe.py       ─ Voice-to-text transcription, local parakeet-mlx or OpenAI gpt-4o-transcribe
+  name_sync.py        ─ One name for a topic and its session, synced both ways
   main.py             ─ CLI entry point
   utils.py            ─ Shared utilities (ccbot_dir, atomic_write_json)
 
@@ -84,7 +85,7 @@ Handler modules (handlers/):
   callback_data.py    ─ Callback data constants
 
 State files (~/.ccbot/ or $CCBOT_DIR/):
-  state.json         ─ thread bindings + window states + display names + read offsets
+  state.json         ─ thread bindings + window states + display names + topic names
   session_map.json   ─ hook-generated window_id→session mapping
   monitor_state.json ─ poll progress (byte offset) per JSONL file
 ```

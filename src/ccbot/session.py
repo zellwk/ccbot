@@ -52,7 +52,8 @@ class WindowState:
         session_id: Associated Claude session ID (empty if not yet detected)
         cwd: Working directory for direct file path construction
         window_name: Display name — mirrors the tmux window name
-        auto_named: Topic has a real name — skip auto-naming from now on
+        auto_named: Topic has a real name, so session_map's launch-time
+            window name no longer overwrites window_name
         user_id: Telegram user whose topic is bound here (None if unbound)
         thread_id: Telegram topic thread bound here (None if unbound)
     """
@@ -98,24 +99,20 @@ class SavedSession:
     """LOCAL PATCH: a topic's session, kept after its idle window was closed.
 
     A topic holds either a live window binding or one of these, never both.
-    The next message in the topic resumes session_id in cwd. window_name and
-    auto_named carry the topic's name over, so the resumed window keeps it
-    and auto-naming doesn't rename a topic that already has a real name.
+    The next message in the topic resumes session_id in cwd. The topic's name
+    needs no copy here: topic_names keeps it by thread, and the resumed window
+    takes it from there.
     """
 
     user_id: int
     session_id: str
     cwd: str
-    window_name: str = ""
-    auto_named: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "user_id": self.user_id,
             "session_id": self.session_id,
             "cwd": self.cwd,
-            "window_name": self.window_name,
-            "auto_named": self.auto_named,
         }
 
     @classmethod
@@ -124,8 +121,6 @@ class SavedSession:
             user_id=int(data["user_id"]),
             session_id=data["session_id"],
             cwd=data["cwd"],
-            window_name=data.get("window_name", ""),
-            auto_named=bool(data.get("auto_named", False)),
         )
 
 
@@ -153,6 +148,12 @@ class SessionManager:
     group_chat_ids: "user_id:thread_id" -> group chat_id (for supergroup
     routing). Stays separate because it is keyed by thread, is written before
     a window exists, and must outlive unbinding.
+
+    topic_names: "chat_id:thread_id" -> the topic's name in Telegram. The Bot
+    API has no call that reads a topic's name, so ccbot keeps the one each
+    created and edited service message carries, and each rename it makes
+    itself. A name Telegram picked itself isn't kept. A fresh session takes
+    it as its own name. Keyed by thread for the same reasons as group_chat_ids.
     """
 
     window_states: dict[str, WindowState] = field(default_factory=dict)
@@ -165,6 +166,7 @@ class SessionManager:
     # History: originally added in 5afc111, erroneously removed in 26cb81f,
     # restored in PR #23.
     group_chat_ids: dict[str, int] = field(default_factory=dict)
+    topic_names: dict[str, str] = field(default_factory=dict)
     # LOCAL PATCH: str(thread_id) -> the session of a topic whose window was
     # closed for idleness. Keyed by thread alone, like get_binding_for_thread,
     # because ccbot ends sessions itself and the acting user can be the bot.
@@ -179,6 +181,7 @@ class SessionManager:
             "window_states": {k: v.to_dict() for k, v in self.window_states.items()},
             "group_chat_ids": self.group_chat_ids,
             "saved_sessions": {k: v.to_dict() for k, v in self.saved_sessions.items()},
+            "topic_names": self.topic_names,
         }
         atomic_write_json(config.state_file, state)
         logger.debug("State saved to %s", config.state_file)
@@ -233,6 +236,7 @@ class SessionManager:
                     k: SavedSession.from_dict(v)
                     for k, v in state.get("saved_sessions", {}).items()
                 }
+                self.topic_names = dict(state.get("topic_names", {}))
 
                 if any(not self._is_window_id(k) for k in self.window_states):
                     logger.info(
@@ -245,6 +249,7 @@ class SessionManager:
                 self.window_states = {}
                 self.group_chat_ids = {}
                 self.saved_sessions = {}
+                self.topic_names = {}
                 pass
 
     async def resolve_stale_ids(self) -> None:
@@ -486,6 +491,17 @@ class SessionManager:
         self.get_window_state(window_id).window_name = new_name
         self._save_state()
         logger.info("Updated display name: window_id %s -> '%s'", window_id, new_name)
+
+    # --- Topic names ---
+
+    def get_topic_name(self, chat_id: int, thread_id: int) -> str | None:
+        """Get the topic's name as Telegram last reported it, or None."""
+        return self.topic_names.get(f"{chat_id}:{thread_id}")
+
+    def set_topic_name(self, chat_id: int, thread_id: int, name: str) -> None:
+        """Record the topic's name from a created or edited service message."""
+        self.topic_names[f"{chat_id}:{thread_id}"] = name
+        self._save_state()
 
     # --- Group chat ID management (supergroup forum topic routing) ---
 
@@ -890,13 +906,14 @@ class SessionManager:
         if not ws.session_id or not ws.cwd:
             return None
 
-        saved = SavedSession(
-            user_id=user_id,
-            session_id=ws.session_id,
-            cwd=ws.cwd,
-            window_name=ws.window_name,
-            auto_named=ws.auto_named,
-        )
+        saved = SavedSession(user_id=user_id, session_id=ws.session_id, cwd=ws.cwd)
+
+        # Keeps a real name the window holds where the next session reads it.
+        # A topic named before topic_names existed has its name only here.
+        chat_id = self.resolve_chat_id(user_id, thread_id)
+        if ws.auto_named and self.get_topic_name(chat_id, thread_id) is None:
+            self.topic_names[f"{chat_id}:{thread_id}"] = ws.window_name
+
         ws.user_id = None
         ws.thread_id = None
         self.saved_sessions[str(thread_id)] = saved

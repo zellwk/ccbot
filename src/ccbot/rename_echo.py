@@ -1,8 +1,8 @@
 """Topic renames this bot made itself, whose service message is noise.
 
-Telegram posts a "changed the topic name" service message for every
-``editForumTopic`` call, including ccbot's own — an auto-name landing on a
-topic that has said enough to be titled. Registering the rename here lets the
+In a group, Telegram posts a "changed the topic name" service message for every
+``editForumTopic`` call, including ccbot's own — a topic taking the name its
+session just got. Registering the rename here lets the
 topic-edited handler delete the echo instead of showing a rename nobody made.
 """
 
@@ -11,7 +11,13 @@ _expected: set[tuple[int, int, str]] = set()
 
 
 def expect_rename_echo(chat_id: int, thread_id: int, name: str) -> None:
-    """Mark a rename this bot just made, so its service message gets deleted."""
+    """Mark a rename this bot just made, so its service message gets deleted.
+
+    Only group chats (negative ids) post that message. A private chat posts
+    none, so an entry for one would never be consumed.
+    """
+    if chat_id > 0:
+        return
     _expected.add((chat_id, thread_id, name))
 
 

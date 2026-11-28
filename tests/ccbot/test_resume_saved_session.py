@@ -23,6 +23,7 @@ USER = 12345
 THREAD = 42
 SESSION_ID = "cdbd9863-b484-4c65-acbf-3bdc1bc68c61"
 NEW_WINDOW = "@9"
+CHAT_ID = -100123
 
 
 class Topic:
@@ -46,12 +47,12 @@ class Topic:
         self.reply = AsyncMock()
 
     async def create_window(
-        self, work_dir: str, window_name=None, resume_session_id=None
+        self, work_dir: str, resume_session_id=None, session_name=None
     ) -> tuple[bool, str, str, str]:
         # Stands in for Claude's SessionStart hook writing session_map.json
         session_id = resume_session_id or "0f8b2c1e-5d4a-4b3c-9e2f-1a2b3c4d5e6f"
         key = f"{config.tmux_session_name}:{NEW_WINDOW}"
-        name = window_name or Path(work_dir).name
+        name = session_name or Path(work_dir).name
         entry = {"session_id": session_id, "cwd": work_dir, "window_name": name}
         config.session_map_file.write_text(json.dumps({key: entry}))
         self.window_ids.add(NEW_WINDOW)
@@ -64,12 +65,11 @@ class Topic:
 
     def save_session(self) -> None:
         self.sm.saved_sessions[str(THREAD)] = SavedSession(
-            user_id=USER,
-            session_id=SESSION_ID,
-            cwd=self.cwd,
-            window_name="Server check",
-            auto_named=True,
+            user_id=USER, session_id=SESSION_ID, cwd=self.cwd
         )
+
+    def name_topic(self) -> None:
+        self.sm.set_topic_name(CHAT_ID, THREAD, "Server check")
 
     def write_transcript(self) -> None:
         encoded = self.sm._encode_cwd(self.cwd)
@@ -80,7 +80,7 @@ class Topic:
     async def send(self, text: str) -> None:
         update = MagicMock()
         update.effective_user = User(id=USER, first_name="Zell", is_bot=False)
-        update.effective_chat.id = -100123
+        update.effective_chat.id = CHAT_ID
         update.message.text = text
         update.message.chat.send_action = AsyncMock()
         context = MagicMock()
@@ -119,12 +119,13 @@ class TestResumeOnMessage:
     @pytest.mark.asyncio
     async def test_message_resumes_saved_session_and_reaches_it(self, topic: Topic):
         topic.save_session()
+        topic.name_topic()
         topic.write_transcript()
 
         await topic.send("are the servers still up?")
 
         topic.tmux.create_window.assert_called_once_with(
-            topic.cwd, window_name="Server check", resume_session_id=SESSION_ID
+            topic.cwd, resume_session_id=SESSION_ID, session_name="Server check"
         )
         assert topic.sent_texts() == ["are the servers still up?"]
         assert topic.sm.get_window_for_thread(USER, THREAD) == NEW_WINDOW
@@ -136,11 +137,12 @@ class TestResumeOnMessage:
     @pytest.mark.asyncio
     async def test_missing_transcript_starts_fresh_and_says_so(self, topic: Topic):
         topic.save_session()
+        topic.name_topic()
 
         await topic.send("are the servers still up?")
 
         topic.tmux.create_window.assert_called_once_with(
-            topic.cwd, window_name="Server check", resume_session_id=None
+            topic.cwd, resume_session_id=None, session_name="Server check"
         )
         assert topic.sent_texts() == ["are the servers still up?"]
         assert topic.sm.get_window_for_thread(USER, THREAD) == NEW_WINDOW
@@ -152,12 +154,13 @@ class TestResumeOnMessage:
         dead.session_id = SESSION_ID
         dead.cwd = topic.cwd
         topic.sm.bind_thread(USER, THREAD, "@7", window_name="Server check")
+        topic.name_topic()
         topic.write_transcript()
 
         await topic.send("still there?")
 
         topic.tmux.create_window.assert_called_once_with(
-            topic.cwd, window_name="Server check", resume_session_id=SESSION_ID
+            topic.cwd, resume_session_id=SESSION_ID, session_name="Server check"
         )
         assert topic.sent_texts() == ["still there?"]
         assert topic.sm.get_window_for_thread(USER, THREAD) == NEW_WINDOW

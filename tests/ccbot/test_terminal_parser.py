@@ -352,7 +352,10 @@ class TestParseMenuOptions:
         assert "longest-running tasks" not in dict(parse_menu_options(MODEL_MENU))
 
     def test_no_numbered_rows(self):
-        assert parse_menu_options("  Settings: press tab to cycle\n  Esc to cancel\n") == []
+        assert (
+            parse_menu_options("  Settings: press tab to cycle\n  Esc to cancel\n")
+            == []
+        )
 
 
 # ── extract_command_result ───────────────────────────────────────────────

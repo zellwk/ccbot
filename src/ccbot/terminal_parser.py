@@ -7,6 +7,7 @@ Parses captured tmux pane content to detect:
   - Status line (spinner characters + working text) by scanning from bottom up.
   - Prompt readiness — whether the input box is on screen, so a send reaches
     Claude rather than a dialog drawn over it.
+  - Idleness — the input box is up and no turn is running.
 
 All Claude Code text patterns live here. To support a new UI type or
 a changed Claude Code version, edit UI_PATTERNS / STATUS_SPINNERS.
@@ -14,7 +15,8 @@ a changed Claude Code version, edit UI_PATTERNS / STATUS_SPINNERS.
 Key functions: is_interactive_ui(), extract_interactive_content(),
 is_keystroke_menu(), parse_menu_options(), extract_command_result(),
 is_prompt_ready(), is_blocking_dialog(), parse_status_line(),
-is_post_turn_status(), strip_pane_chrome(), extract_bash_output().
+is_post_turn_status(), is_idle_at_prompt(), strip_pane_chrome(),
+extract_bash_output().
 """
 
 import re
@@ -422,6 +424,15 @@ def is_post_turn_status(status_line: str | None) -> bool:
     want the opposite and should keep using parse_status_line.
     """
     return bool(status_line and _RE_POST_TURN_HOOK.search(status_line))
+
+
+def is_idle_at_prompt(pane_text: str) -> bool:
+    """Check whether Claude waits at its prompt with no turn running.
+
+    is_prompt_ready() holds mid-turn too, so the status line tells the two
+    apart. A post-turn hook still counts as busy: its spinner is running.
+    """
+    return is_prompt_ready(pane_text) and parse_status_line(pane_text) is None
 
 
 # ── Pane chrome stripping & bash output extraction ─────────────────────

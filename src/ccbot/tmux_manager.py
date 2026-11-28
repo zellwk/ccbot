@@ -6,6 +6,7 @@ Wraps libtmux to provide async-friendly operations on a single tmux session:
   - capture_pane: read terminal content (plain or with ANSI colors).
   - send_keys: forward user input or control keys to a window.
   - create_window / kill_window: lifecycle management.
+  - build_claude_command: the claude command line a new window runs.
 
 All blocking libtmux calls are wrapped in asyncio.to_thread().
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +32,21 @@ logger = logging.getLogger(__name__)
 _UUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 )
+
+
+def build_claude_command(
+    resume_session_id: str | None = None, session_name: str | None = None
+) -> str:
+    """Build the claude command line for a new window.
+
+    A resumed session keeps the name it already has, so ``--resume`` wins over
+    ``--name``.
+    """
+    if resume_session_id:
+        return f"{config.claude_command} --resume {resume_session_id}"
+    if session_name:
+        return f"{config.claude_command} --name {shlex.quote(session_name)}"
+    return config.claude_command
 
 
 @dataclass
@@ -427,14 +444,18 @@ class TmuxManager:
         window_name: str | None = None,
         start_claude: bool = True,
         resume_session_id: str | None = None,
+        session_name: str | None = None,
     ) -> tuple[bool, str, str, str]:
         """Create a new tmux window and optionally start Claude Code.
 
         Args:
             work_dir: Working directory for the new window
-            window_name: Optional window name (defaults to directory name)
+            window_name: Optional window name (defaults to session_name, then
+                the directory name)
             start_claude: Whether to start claude command
             resume_session_id: If set, append --resume <id> to claude command
+            session_name: Name of the topic the window serves. A fresh session
+                takes it through --name. A resumed one keeps its own.
 
         Returns:
             Tuple of (success, message, window_name, window_id)
@@ -454,7 +475,7 @@ class TmuxManager:
             return False, "Invalid session ID for resume", "", ""
 
         # Create window name, adding suffix if name already exists
-        final_window_name = window_name if window_name else path.name
+        final_window_name = window_name or session_name or path.name
 
         # Check for existing window name
         base_name = final_window_name
@@ -467,9 +488,7 @@ class TmuxManager:
         def _create_and_start() -> tuple[bool, str, str, str]:
             session = self.get_or_create_session()
             try:
-                cmd = config.claude_command
-                if resume_session_id:
-                    cmd = f"{cmd} --resume {resume_session_id}"
+                cmd = build_claude_command(resume_session_id, session_name)
 
                 # Run Claude as the window's own command. Typing it into the
                 # window's shell instead lets any startup prompt that shell

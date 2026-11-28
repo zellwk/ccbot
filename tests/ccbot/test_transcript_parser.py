@@ -29,6 +29,24 @@ class TestParseLine:
         assert TranscriptParser.parse_line(line) == expected
 
 
+# ── get_custom_title ─────────────────────────────────────────────────────
+
+
+class TestGetCustomTitle:
+    def test_newest_name_wins_over_agent_title(self):
+        entries = [
+            {"type": "custom-title", "customTitle": "Compare tmux and screen"},
+            {"type": "user", "message": {"content": "rename it"}},
+            {"type": "custom-title", "customTitle": "Tmux on servers"},
+            {"type": "ai-title", "aiTitle": "shiz"},
+        ]
+        assert TranscriptParser.get_custom_title(entries) == "Tmux on servers"
+
+    def test_agent_title_alone_is_no_name(self):
+        entries = [{"type": "ai-title", "aiTitle": "shiz"}]
+        assert TranscriptParser.get_custom_title(entries) is None
+
+
 # ── extract_text_only ────────────────────────────────────────────────────
 
 
@@ -529,7 +547,9 @@ class TestParseEntries:
         assert len(user_entries) == 0
 
     def test_synthetic_resume_turn_filtered(self, make_jsonl_entry, make_text_block):
-        entry = make_jsonl_entry("assistant", [make_text_block("No response requested.")])
+        entry = make_jsonl_entry(
+            "assistant", [make_text_block("No response requested.")]
+        )
         entry["message"]["model"] = "<synthetic>"
         result, pending = TranscriptParser.parse_entries([entry])
         assert result == []

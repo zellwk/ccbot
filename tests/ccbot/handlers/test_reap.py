@@ -183,7 +183,7 @@ def idle_window(tmp_path, monkeypatch) -> IdleWindow:
 
 class TestIdleClose:
     @pytest.mark.asyncio
-    async def test_closes_idle_window_and_saves_its_session(
+    async def test_closes_idle_window_and_saves_its_session_and_name(
         self, idle_window: IdleWindow
     ):
         idle_window.write_transcript(records(*FINISHED_TURN), IDLE_TIMEOUT + 60)
@@ -200,7 +200,8 @@ class TestIdleClose:
             SESSION_ID,
             idle_window.cwd,
         )
-        assert (saved.window_name, saved.auto_named) == ("Server check", True)
+        chat_id = restarted.resolve_chat_id(USER, THREAD)
+        assert restarted.get_topic_name(chat_id, THREAD) == "Server check"
 
     @pytest.mark.asyncio
     async def test_keeps_window_idle_less_than_timeout(self, idle_window: IdleWindow):
